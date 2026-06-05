@@ -6,33 +6,29 @@
 
 extern volatile sig_atomic_t exit_f;
 
-int main(int argc, char *argv[]) { 
-    CLI * clargs = arg_parse(argc,argv);
+int main(int argc, char *argv[])
+{
+    CLI *clargs = arg_parse(argc, argv);
     int wfd;
-    char fds[MAX_LEN][MAX_WORD_LEN];
-    printf("herllo\n");
-    if (init(&wfd,fds,clargs) < 0){
-        return EINIT;
-    }
-    
-
-    while(exit_f){
+    WatchList watches;
+    if (init(&wfd, &watches, clargs) < 0) return EINIT;
+    while (!exit_f){
+    fd_set rfds;
+    FD_ZERO(&rfds);
+    FD_SET(wfd, &rfds);
+    int rc = select(wfd + 1,&rfds,NULL,NULL,NULL);
+    if (rc <= 0) continue;
     char buff[BUFSIZ];
-    int l = read(wfd,buff,BUFSIZ);
-    if (l <= 0 ) continue;
-        int offset = 0;
-        while(offset < l){
-            struct  inotify_event * events = (struct inotify_event *)(buff + offset);
-            parse_event(events);
-            offset = sizeof(struct inotify_event) + events->len;
-        }
+    ssize_t len = read(wfd, buff, sizeof(buff));
+    if (len <= 0) continue;
+    size_t offset = 0;
+    while (offset < (size_t)len)
+    {struct inotify_event *event = (struct inotify_event *)(buff + offset);
+        parse_event(event);
+        offset += sizeof(struct inotify_event) + event->len;
     }
-
-    if (deinit(&wfd,fds,clargs)){
+}
+    if (deinit(&wfd, &watches, clargs) < 0)
         return EDEINIT;
-    }
-
-
-    return ESUCC; 
-
+    return ESUCC;
 }
