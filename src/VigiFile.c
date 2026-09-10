@@ -9,8 +9,13 @@
 #include <string.h>
 #include <sys/inotify.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 volatile sig_atomic_t exit_f = 0;
+
+static bool should_watch(const char *path, CLI *cli);
+static bool path_matches(const char *path, char list[MAX_LEN][MAX_WORD_LEN]);
+
 void _zero(i8 *p, int k) {
   int z = 0;
   for (; k >= 0; k--, p++)
@@ -29,9 +34,12 @@ void freeall(void *x, ...) {
   return;
 }
 
-int deinit(int *wfd, WatchList *watches, CLI *cli) {
+int deinit(int *wfd, WatchList *watches, CLI *cli, FILE *log_file) {
   if (*wfd >= 0)
     close(*wfd);
+
+  if (log_file)
+    close_log_file(log_file);
 
   if (cli)
     free(cli);
@@ -73,10 +81,11 @@ CLI *arg_parse(int argc, char **argv) {
 
   zero(ret->includes, MAX_LEN * MAX_WORD_LEN);
   zero(ret->excludes, MAX_LEN * MAX_WORD_LEN);
+  strncpy(ret->log_path, "vigifile.log", MAX_PATH_LEN);
 
   int m = 0, n = 0;
   for (int i = 1; i < argc; i++) {
-    char *p = 0, *q = 0;
+    char *p = 0, *q = 0, *r = 0;
     int flag = 0;
     if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
       printf("%s\n", DBG_STR);
@@ -91,14 +100,21 @@ CLI *arg_parse(int argc, char **argv) {
     if (q && q - argv[i] == 0) {
       flag = 2;
     }
+    r = strstr(argv[i], "-L=");
+    if (r && r - argv[i] == 0) {
+      flag = 3;
+    }
 
     if (flag) {
       if (flag == 1) {
         p += 3;
         strncpy(ret->includes[m++], p, MAX_WORD_LEN);
-      } else {
+      } else if (flag == 2) {
         q += 3;
         strncpy(ret->excludes[n++], q, MAX_WORD_LEN);
+      } else {
+        r += 3;
+        strncpy(ret->log_path, r, MAX_PATH_LEN);
       }
     }
   }
@@ -208,6 +224,9 @@ static bool should_watch(const char *path, CLI *cli) {
     return true;
   if (path_matches(path, cli->excludes))
     return false;
+  // Exclude the log file itself to prevent infinite loops
+  if (cli->log_path[0] && strstr(path, cli->log_path))
+    return false;
   bool have_include = cli->includes[0][0];
   if (!have_include)
     return true;
@@ -219,74 +238,113 @@ void sigint_handler(int signo) {
   exit_f = 1;
 }
 
-void parse_event(struct inotify_event *event) {
+FILE *open_log_file(const char *path) {
+  FILE *log_file = fopen(path, "a");
+  if (!log_file) {
+    perror("Failed to open log file");
+    return NULL;
+  }
+  return log_file;
+}
+
+void close_log_file(FILE *log_file) {
+  if (log_file)
+    fclose(log_file);
+}
+
+void parse_event(struct inotify_event *event, FILE *log_file) {
 
   if (!event)
     return;
 
-  printf("[MASK=0x%x COOKIE=%u] ", event->mask, event->cookie);
+  time_t now = time(NULL);
+  char timestamp[64];
+  strftime(timestamp, sizeof(timestamp), "%Y-%m-%d %H:%M:%S", localtime(&now));
 
-  if (event->len > 0)
+  fprintf(log_file, "[%s] [MASK=0x%x COOKIE=%u] ", timestamp, event->mask, event->cookie);
+  printf("[%s] [MASK=0x%x COOKIE=%u] ", timestamp, event->mask, event->cookie);
+
+  if (event->len > 0) {
+    fprintf(log_file, "%s=%s ", event->mask & IN_ISDIR ? "Dir" : "File", event->name);
     printf("%s=%s ", event->mask & IN_ISDIR ? "Dir" : "File", event->name);
+  }
+  fprintf(log_file, "\n");
   printf("\n");
 
   if (event->mask & IN_ACCESS) {
-    printf("IN_ACCESS: file accessed\n");
+    fprintf(log_file, "  IN_ACCESS: file accessed\n");
+    printf("  IN_ACCESS: file accessed\n");
   }
 
   if (event->mask & IN_ATTRIB) {
-    printf("IN_ATTRIB: metadata changed\n");
+    fprintf(log_file, "  IN_ATTRIB: metadata changed\n");
+    printf("  IN_ATTRIB: metadata changed\n");
   }
 
   if (event->mask & IN_CLOSE_WRITE) {
-    printf("IN_CLOSE_WRITE: writable file closed\n");
+    fprintf(log_file, "  IN_CLOSE_WRITE: writable file closed\n");
+    printf("  IN_CLOSE_WRITE: writable file closed\n");
   }
 
   if (event->mask & IN_CLOSE_NOWRITE) {
-    printf("IN_CLOSE_NOWRITE: non-writable file closed\n");
+    fprintf(log_file, "  IN_CLOSE_NOWRITE: non-writable file closed\n");
+    printf("  IN_CLOSE_NOWRITE: non-writable file closed\n");
   }
 
   if (event->mask & IN_OPEN) {
-    printf("IN_OPEN: file opened\n");
+    fprintf(log_file, "  IN_OPEN: file opened\n");
+    printf("  IN_OPEN: file opened\n");
   }
 
   if (event->mask & IN_CREATE) {
-    printf("IN_CREATE: file/directory created\n");
+    fprintf(log_file, "  IN_CREATE: file/directory created\n");
+    printf("  IN_CREATE: file/directory created\n");
   }
 
   if (event->mask & IN_DELETE) {
-    printf("IN_DELETE: file/directory deleted\n");
+    fprintf(log_file, "  IN_DELETE: file/directory deleted\n");
+    printf("  IN_DELETE: file/directory deleted\n");
   }
 
   if (event->mask & IN_DELETE_SELF) {
-    printf("IN_DELETE_SELF: watched object deleted\n");
+    fprintf(log_file, "  IN_DELETE_SELF: watched object deleted\n");
+    printf("  IN_DELETE_SELF: watched object deleted\n");
   }
 
   if (event->mask & IN_MODIFY) {
-    printf("IN_MODIFY: file modified\n");
+    fprintf(log_file, "  IN_MODIFY: file modified\n");
+    printf("  IN_MODIFY: file modified\n");
   }
 
   if (event->mask & IN_MOVE_SELF) {
-    printf("IN_MOVE_SELF: watched object moved\n");
+    fprintf(log_file, "  IN_MOVE_SELF: watched object moved\n");
+    printf("  IN_MOVE_SELF: watched object moved\n");
   }
 
   if (event->mask & IN_MOVED_FROM) {
+    fprintf(log_file, "  IN_MOVED_FROM: moved out (cookie=%u)\n", event->cookie);
     printf("IN_MOVED_FROM: moved out (cookie=%u)\n", event->cookie);
   }
 
   if (event->mask & IN_MOVED_TO) {
+    fprintf(log_file, "  IN_MOVED_TO: moved in (cookie=%u)\n", event->cookie);
     printf("IN_MOVED_TO: moved in (cookie=%u)\n", event->cookie);
   }
 
   if (event->mask & IN_IGNORED) {
-    printf("IN_IGNORED: watch removed\n");
+    fprintf(log_file, "  IN_IGNORED: watch removed\n");
+    printf("  IN_IGNORED: watch removed\n");
   }
 
   if (event->mask & IN_Q_OVERFLOW) {
-    printf("IN_Q_OVERFLOW: event queue overflow\n");
+    fprintf(log_file, "  IN_Q_OVERFLOW: event queue overflow\n");
+    printf("  IN_Q_OVERFLOW: event queue overflow\n");
   }
 
   if (event->mask & IN_UNMOUNT) {
-    printf("IN_UNMOUNT: filesystem unmounted\n");
+    fprintf(log_file, "  IN_UNMOUNT: filesystem unmounted\n");
+    printf("  IN_UNMOUNT: filesystem unmounted\n");
   }
+  
+  fflush(log_file);
 }

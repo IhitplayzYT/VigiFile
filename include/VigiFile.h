@@ -59,6 +59,7 @@ typedef char byte;
 typedef struct s_CLI {
   char excludes[MAX_LEN][MAX_WORD_LEN];
   char includes[MAX_LEN][MAX_WORD_LEN];
+  char log_path[MAX_PATH_LEN];
 } CLI;
 
 typedef struct s_Queue {
@@ -74,7 +75,7 @@ typedef struct {
 } WatchList;
 typedef enum e_ECODES { ESUCC, EARGS, EINIT, EMEM, EDEINIT } ECODE;
 
-#define DBG_STR "Usage"
+#define DBG_STR "Usage: VigiFile [-I=include_pattern] [-E=exclude_pattern] [-L=log_file_path]\n\nOptions:\n  -I=pattern    Include only paths matching pattern\n  -E=pattern    Exclude paths matching pattern\n  -L=path       Log file path (default: vigifile.log)\n  -h, --help    Show this help message\n\nExamples:\n  VigiFile                    Watch current directory\n  VigiFile -I=src            Watch only src directory\n  VigiFile -E=.git           Exclude .git directory\n  VigiFile -L=changes.log     Log to changes.log"
 
 /* Definations */
 #define ERR_STR "Error %d : %s"
@@ -89,7 +90,7 @@ typedef enum e_ECODES { ESUCC, EARGS, EINIT, EMEM, EDEINIT } ECODE;
 /* Function Signatures */
 int main(int, char **);
 int init(int *wfd, WatchList *watches, CLI *cli);
-int deinit(int *wfd, WatchList *watches, CLI *cli);
+int deinit(int *wfd, WatchList *watches, CLI *cli, FILE *log_file);
 void recurse_add(int *wfd, WatchList *watches, CLI *cli);
 CLI *arg_parse(int argc, char **argv);
 void _zero(i8 *, int);
@@ -110,10 +111,7 @@ char *dequeue(Queue *q);
 int queue_empty(Queue *q);
 void enqueue(Queue *q, const char *path);
 void sigint_handler(int signo);
-void parse_event(struct inotify_event *events);
-
-static bool excluded(const char *path, CLI *cli);
-static bool included(const char *path, CLI *cli);
-static bool should_watch(const char *path, CLI *cli);
-static bool path_matches(const char *path,char list[MAX_LEN][MAX_WORD_LEN]);
+void parse_event(struct inotify_event *events, FILE *log_file);
+FILE *open_log_file(const char *path);
+void close_log_file(FILE *log_file);
 

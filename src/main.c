@@ -11,7 +11,17 @@ int main(int argc, char *argv[])
     CLI *clargs = arg_parse(argc, argv);
     int wfd;
     WatchList watches;
-    if (init(&wfd, &watches, clargs) < 0) return EINIT;
+    FILE *log_file = open_log_file(clargs->log_path);
+    if (!log_file) {
+        fprintf(stderr, "Failed to open log file: %s\n", clargs->log_path);
+        return EINIT;
+    }
+    if (init(&wfd, &watches, clargs) < 0) {
+        close_log_file(log_file);
+        return EINIT;
+    }
+    printf("VigiFile started. Watching current directory. Logging to: %s\n", clargs->log_path);
+    printf("Press Ctrl+C to stop.\n");
     while (!exit_f){
     fd_set rfds;
     FD_ZERO(&rfds);
@@ -24,11 +34,12 @@ int main(int argc, char *argv[])
     size_t offset = 0;
     while (offset < (size_t)len)
     {struct inotify_event *event = (struct inotify_event *)(buff + offset);
-        parse_event(event);
+        parse_event(event, log_file);
         offset += sizeof(struct inotify_event) + event->len;
     }
 }
-    if (deinit(&wfd, &watches, clargs) < 0)
+    if (deinit(&wfd, &watches, clargs, log_file) < 0)
         return EDEINIT;
+    printf("\nVigiFile stopped.\n");
     return ESUCC;
 }
